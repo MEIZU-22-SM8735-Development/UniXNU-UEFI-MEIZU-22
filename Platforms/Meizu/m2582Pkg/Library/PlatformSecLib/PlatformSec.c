@@ -8,7 +8,6 @@
 #include <Library/PlatformSecLib.h>
 #include <Library/ArmSmmuDetachLib.h>
 #include <Library/MemoryMapLib.h>
-#include "../../Include/M2582Paint.h"
 
 //
 // SEC stage for the Meizu 22 (M2582 / SM8735).
@@ -25,14 +24,9 @@
 //     streams detached; revisit when a display or GPU component needs the SMMU.
 //
 //   ramoops logging: pstore cannot carry a marker across a reboot on this board (the managed zones
-//     are reset), which the mainline workspace measured as well. The colour bands are the channel.
+//     are reset), which the mainline workspace measured as well.
 //
 VOID
 PlatformInitialize ()
 {
-  // Band 0: SEC reached PlatformInitialize (before any MMU setup).
-  M2582PaintBand (0, M2582_COLOR_RED);
-
-  // Band 1: SEC is done and about to hand over to PEI/DXE.
-  M2582PaintBand (1, M2582_COLOR_GREEN);
 }

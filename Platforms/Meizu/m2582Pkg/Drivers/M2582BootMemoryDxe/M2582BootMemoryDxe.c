@@ -12,7 +12,6 @@
 #include <Library/FdtLib.h>
 #include <Library/HobLib.h>
 #include <Library/MemoryAllocationLib.h>
-#include "../../Include/M2582Paint.h"
 
 #define MAX_RANGES        64
 #define MIN_PIECE_SIZE    SIZE_16MB
@@ -277,9 +276,6 @@ M2582BootMemoryDxeEntry (
   EFI_HOB_GUID_TYPE  *Hob;
   UINT64             Dtb;
 
-  // Band 2 = DXE reached this driver, i.e. DxeCore dispatched modules.
-  M2582PaintBand (2, M2582_COLOR_BLUE);
-
   Hob = GetFirstGuidHob (&gSiliciumEntryArgHobGuid);
   if (Hob == NULL) {
     DEBUG ((DEBUG_ERROR, "M2582MEM: no entry argument HOB\n"));
@@ -296,7 +292,5 @@ M2582BootMemoryDxeEntry (
 
   AddMemory ((VOID *)(UINTN)Dtb);
 
-  // Band 3 = the board memory driver finished; DXE has DRAM to work with.
-  M2582PaintBand (3, M2582_COLOR_YELLOW);
   return EFI_SUCCESS;
 }
