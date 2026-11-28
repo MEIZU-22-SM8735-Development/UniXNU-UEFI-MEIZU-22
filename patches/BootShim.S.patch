@@ -1,0 +1,41 @@
+diff --git a/BootShim/BootShim.S b/BootShim/BootShim.S
+index 5a41cc1..1d4de89 100644
+--- a/BootShim/BootShim.S
++++ b/BootShim/BootShim.S
+@@ -17,10 +17,22 @@ _StackSize:
+ #endif
+ 
+ _Start:
+-  mov   x4, x1
++  mov   x4, x1                    /* x4 = _Payload, i.e. where the firmware volume sits now */
+   ldr   x5, =FD_BASE
+-  cmp   x4, x5
+-  beq   _Entry
++
++  /*
++   * Two load behaviours have to work:
++   *   a) the loader ignored text_offset and put the image at its default kernel address, so the
++   *      volume has to be copied down to FD_BASE;
++   *   b) the loader honoured text_offset = FD_BASE and the image already sits there, so _Payload
++   *      is FD_BASE + (_Payload - _Head) and the volume is in place. Comparing _Payload against
++   *      FD_BASE alone would miss this case and start a 3 MiB overlapping copy onto itself,
++   *      which destroys the volume -- observed as an instant boot failure on this board.
++   */
++  sub   x6, x4, #(_Payload - _Head)
++  cmp   x6, x5
++  b.eq  _InPlace
++
+   ldr   x6,  =FD_SIZE
+ 
+ _CopyLoop:
+@@ -29,6 +41,10 @@ _CopyLoop:
+   subs  x6, x6, #16
+   b.ne  _CopyLoop
+   ldr   x5, =FD_BASE
++  b     _Entry
++
++_InPlace:
++  mov   x5, x4                    /* the volume is already at FD_BASE */
+ 
+ _Entry:
+   /* Publish the copied instructions before executing them. */

@@ -1,0 +1,4 @@
+[upstream]
+repo = "https://github.com/UniXNU/uefi-sheng"
+# sheng branch, the tree this overlay is written against. Bump it together with the overlay.
+commit = "b303410c8e401fc9419ae65a024356ed09a438ef"

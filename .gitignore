@@ -1,0 +1,4 @@
+# The firmware tree is materialised by scripts/apply-overlay.sh, never committed.
+uefi-sheng/
+Build/
+*.fd

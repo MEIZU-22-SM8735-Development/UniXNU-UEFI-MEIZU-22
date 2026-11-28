@@ -1,0 +1,37 @@
+#
+# Boot Shim Configs
+#
+[boot_shim]
+requires_kernel_header = true
+
+#
+# UEFI FD Configs
+#
+# The firmware volume is loaded at 0xA7100000 with an exact size of 0x300000. BootShim is compiled
+# with these values and `unixnu bootimg` checks the packed image against them again.
+#
+# [measured] The free low-bank window on this board is 0xa7000000..0xb7ffffff: the captured
+# reserved-memory list ends wlan-msa-region at 0xa6ffffff and starts xbl-ramdump-region at
+# 0xb8000000. Platform/Meizu/m2582Pkg/Library/MemoryMapLib places the matching FD_Reserved /
+# UEFI_FD / UEFI_FD_Reserved / stack / heap entries in that window.
+#
+[uefi_fd]
+base = 0xA7100000
+size = 0x300000
+
+#
+# Android Boot Image Kernel Configs
+#
+[boot_image_kernel]
+kernel_compression = "none"
+append_dtb         = true
+
+#
+# Android Boot Image Configs
+#
+# [measured] The stock M2582 boot.img is Android header v4 (header_size 1584, kernel_size
+# 36,387,328, ramdisk_size 0, kernel_addr 0, tags_addr 0). Header v4 carries no base or offset
+# fields, so only the header version is stated here.
+#
+[boot_image]
+header_version = 4
