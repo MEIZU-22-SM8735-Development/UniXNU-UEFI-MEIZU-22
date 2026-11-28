@@ -86,6 +86,11 @@
   gSiliciumPkgTokenSpaceGuid.PcdFrameBufferFontScale|2
   gSiliciumPkgTokenSpaceGuid.PcdFrameBufferDelay|0
 
+!if $(TARGET) == DEBUG
+  gAdvLoggerPkgTokenSpaceGuid.PcdAdvancedLoggerPages|32
+  gUniXNUPkgTokenSpaceGuid.PcdUniXNUDeviceModel|"m2582"
+  gUniXNUPkgTokenSpaceGuid.PcdUniXNUDebugLevel|0x80000000
+!endif
 
   #
   # Platform PEI
@@ -98,6 +103,13 @@
 !endif
 
 [LibraryClasses]
+!if $(TARGET) == DEBUG
+  AdvancedLoggerLib|AdvLoggerPkg/Library/AdvancedLoggerLib/Dxe/AdvancedLoggerLib.inf
+  AdvancedLoggerAccessLib|AdvLoggerPkg/Library/AdvancedLoggerAccessLib/AdvancedLoggerAccessLib.inf
+  AdvancedLoggerHdwPortLib|AdvLoggerPkg/Library/AdvancedLoggerHdwPortLibNull/AdvancedLoggerHdwPortLibNull.inf
+  AssertLib|AdvLoggerPkg/Library/AssertLib/AssertLib.inf
+  QrEncoderLib|MsGraphicsPkg/Library/QrEncoderLib/QrEncoderLib.inf
+!endif
 !if $(M2582_BOOT_GUARD) == 1
   PlatformSecLib|m2582Pkg/Library/M2582PlatformSecLib/M2582PlatformSecLib.inf
 !endif
@@ -117,21 +129,58 @@
   ConfigurationMapLib|m2582Pkg/Library/ConfigurationMapLib/ConfigurationMapLib.inf
 
 [Components]
+!if $(TARGET) == DEBUG
+  UniXNUPkg/Driver/AdvancedLogDxe/AdvancedLogDxe.inf
+!endif
 !if $(M2582_BOOT_GUARD) == 1
   m2582Pkg/Drivers/M2582BootGuardDxe/M2582BootGuardDxe.inf
 !endif
   #
   # ACPI Tables
   #
-  UniXNUPkg/Application/UniXNU/UniXNU.inf
+  UniXNUPkg/Application/UniXNU/UniXNU.inf {
+!if $(TARGET) == DEBUG
+    <LibraryClasses>
+      DebugLib|AdvLoggerPkg/Library/BaseDebugLibAdvancedLogger/BaseDebugLibAdvancedLogger.inf
+!endif
+  }
   UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf
   m2582Pkg/Drivers/M2582DisplayDepexDxe/M2582DisplayDepexDxe.inf
   m2582Pkg/Drivers/M2582GopLogDxe/M2582GopLogDxe.inf
-  m2582Pkg/Drivers/M2582BootMemoryDxe/M2582BootMemoryDxe.inf
-  UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
+  m2582Pkg/Drivers/M2582BootMemoryDxe/M2582BootMemoryDxe.inf {
+!if $(TARGET) == DEBUG
+    <LibraryClasses>
+      DebugLib|AdvLoggerPkg/Library/BaseDebugLibAdvancedLogger/BaseDebugLibAdvancedLogger.inf
+!endif
+  }
+  UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf {
+!if $(TARGET) == DEBUG
+    <LibraryClasses>
+      DebugLib|AdvLoggerPkg/Library/BaseDebugLibAdvancedLogger/BaseDebugLibAdvancedLogger.inf
+!endif
+  }
   m2582Pkg/Drivers/M2582KeyInputDxe/M2582KeyInputDxe.inf
-  DarwinBootPkg/Driver/DarwinBoot.inf
+  m2582Pkg/Drivers/M2582UfsSnapshotDxe/M2582UfsSnapshotDxe.inf {
+!if $(TARGET) == DEBUG
+    <LibraryClasses>
+      DebugLib|AdvLoggerPkg/Library/BaseDebugLibAdvancedLogger/BaseDebugLibAdvancedLogger.inf
+!endif
+  }
+  DarwinBootPkg/Driver/DarwinBoot.inf {
+    <BuildOptions>
+      *_CLANGPDB_AARCH64_CC_FLAGS = -D M2582_DARWIN_TEXT_CONSOLE
+!if $(TARGET) == DEBUG
+    <LibraryClasses>
+      DebugLib|AdvLoggerPkg/Library/BaseDebugLibAdvancedLogger/BaseDebugLibAdvancedLogger.inf
+!endif
+  }
 
 [LibraryClasses]
   UniXNULib|UniXNUPkg/Library/UniXNULib/UniXNULib.inf
   FdtLib|MdePkg/Library/BaseFdtLib/BaseFdtLib.inf
+
+!if $(TARGET) == DEBUG
+[LibraryClasses.common.DXE_CORE]
+  DebugLib|AdvLoggerPkg/Library/BaseDebugLibAdvancedLogger/BaseDebugLibAdvancedLogger.inf
+  AdvancedLoggerLib|AdvLoggerPkg/Library/AdvancedLoggerLib/DxeCore/AdvancedLoggerLib.inf
+!endif

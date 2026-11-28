@@ -1,0 +1,39 @@
+## @file
+#  Publishes a manual, read-only UFS hardware snapshot under UniXNU's Tools menu.
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x0001001B
+  BASE_NAME                      = M2582UfsSnapshotDxe
+  FILE_GUID                      = 4F8A9C2E-6D31-4B87-91E2-3A7C5B8D1094
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = M2582UfsSnapshotDxeEntry
+
+[Sources]
+  M2582UfsSnapshotDxe.c
+  M2582UfsSnapshotFont.h
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  UniXNUPkg/UniXNUPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  DxeServicesTableLib
+  IoLib
+  MemoryAllocationLib
+  PrintLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+
+[Protocols]
+  gUniXNUMenuPluginProtocolGuid                 ## PRODUCES
+
+[Depex]
+  TRUE
