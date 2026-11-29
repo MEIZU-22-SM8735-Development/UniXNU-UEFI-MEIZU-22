@@ -51,7 +51,7 @@
 !if $(TARGET) == DEBUG
   INF UniXNUPkg/Driver/AdvancedLogDxe/AdvancedLogDxe.inf
 !endif
-  INF m2582Pkg/Drivers/M2582UfsSnapshotDxe/M2582UfsSnapshotDxe.inf
+  INF m2582Pkg/Drivers/M2582UsbSerialDxe/M2582UsbSerialDxe.inf
   # The XNU loader is part of the firmware: a driver loaded from a volume is
   # refused by the image verification of this build.
   INF DarwinBootPkg/Driver/DarwinBoot.inf

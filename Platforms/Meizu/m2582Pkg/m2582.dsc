@@ -160,13 +160,7 @@
 !endif
   }
   m2582Pkg/Drivers/M2582KeyInputDxe/M2582KeyInputDxe.inf
-  m2582Pkg/Drivers/M2582UfsSnapshotDxe/M2582UfsSnapshotDxe.inf {
-!if $(TARGET) == DEBUG
-    <LibraryClasses>
-      DebugLib|AdvLoggerPkg/Library/BaseDebugLibAdvancedLogger/BaseDebugLibAdvancedLogger.inf
-!endif
-  }
-  m2582Pkg/Drivers/M2582UsbBringupDxe/M2582UsbBringupDxe.inf {
+  m2582Pkg/Drivers/M2582UsbSerialDxe/M2582UsbSerialDxe.inf {
 !if $(TARGET) == DEBUG
     <LibraryClasses>
       DebugLib|AdvLoggerPkg/Library/BaseDebugLibAdvancedLogger/BaseDebugLibAdvancedLogger.inf

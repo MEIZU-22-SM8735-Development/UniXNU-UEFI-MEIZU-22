@@ -570,13 +570,14 @@ M2582UsbLinkClkReset (
 }
 
 /**
-  Bring the USB PHYs and clocks up and leave them running for the XNU handoff.
+  Bring the USB PHYs and clocks up and leave them running.
+
+  @retval EFI_SUCCESS   The PHYs and clocks are live.
+  @retval EFI_DEVICE_ERROR  The RPMh window is not mapped, so nothing can be voted.
 **/
 EFI_STATUS
-EFIAPI
-M2582UsbBringupDxeEntry (
-  IN EFI_HANDLE        ImageHandle,
-  IN EFI_SYSTEM_TABLE  *SystemTable
+M2582UsbColdStart (
+  VOID
   )
 {
   STATIC CONST struct {
@@ -613,8 +614,14 @@ M2582UsbBringupDxeEntry (
   R4  = RpmhSendVrm (M2582_VRM_LDOB4,  1200U, 7U, 1U);
   R7  = RpmhSendVrm (M2582_VRM_LDOB7,  1800U, 7U, 1U);
   R17 = RpmhSendVrm (M2582_VRM_LDOB17, 3000U, 7U, 1U);
-  DEBUG ((DEBUG_INFO, "M2582Usb: rpmh b3=%d b2=%d b4=%d b7=%d b17=%d\n",
+  DEBUG ((DEBUG_ERROR, "M2582Usb: rpmh b3=%d b2=%d b4=%d b7=%d b17=%d\n",
     (INT32)R3, (INT32)R2, (INT32)R4, (INT32)R7, (INT32)R17));
+
+  //
+  // The votes are acknowledged before the rails have actually settled; the eUSB2 register
+  // file only becomes writable once LDOB3 is really up.
+  //
+  MicroSecondDelay (20000);
 
   //
   // 2. PMIH010X eUSB2 repeater: enable it, program its twelve tuning registers
@@ -632,13 +639,60 @@ M2582UsbBringupDxeEntry (
     (VOID)SpmiWrite8 (RptrApid, 0xE8U, 0x00U);
     (VOID)SpmiWrite8 (RptrApid, 0xEDU, 0x00U);
     (VOID)SpmiRead8 (RptrApid, 0x08U, &Status);
-    DEBUG ((DEBUG_INFO, "M2582Usb: repeater apid=%d status=%02x\n", RptrApid, Status));
+    DEBUG ((DEBUG_ERROR, "M2582Usb: repeater apid=%d status=%02x\n", RptrApid, Status));
   } else {
     DEBUG ((DEBUG_ERROR, "M2582Usb: repeater not found (%d)\n", RptrApid));
   }
 
   //
-  // 3. eUSB2 PHY: replay the vendor sequence, which leaves the register file in the
+  // 3. GCC first: pipe clock mux onto the wrapper source (dwc3-msm-core.c forces
+  //    0x39070 = 0), aux / com_aux / pipe branches on, TCSR reference gates open.
+  //    This has to happen BEFORE the QMP PHY is initialised: without its reference clock
+  //    the QMP PLL never locks, PCS_STATUS keeps bit 6 (PHYSTATUS) set and the PIPE clock
+  //    stays halted at 00000001|bit31 -- measured, this was the whole reason dwc3_init's
+  //    command path had no clock.
+  //
+  MmioAnd32 (M2582_USB_PIPE_MUX, (UINT32)~0x03U);
+  MmioOr32 (M2582_USB_GCC + 0x64U, BIT0);
+  MmioOr32 (M2582_USB_GCC + 0x68U, BIT0);
+  MmioOr32 (M2582_USB_GCC + 0x6CU, BIT0);
+  if (IsMmioMapped (M2582_TCSR_USB2_CLKREF, 0x14)) {
+    MmioOr32 (M2582_TCSR_USB2_CLKREF, BIT0);
+    MmioOr32 (M2582_TCSR_USB3_CLKREF, BIT0);
+  }
+
+  //
+  // 3b. QMP PHY reset: the factory does two assert/deassert pulses of 100-150 us
+  //     (phy-qcom-qmp-combo.c:qmp_combo_com_init()) and leaves the resets released.
+  //     ABL hands the PHY over asserted, so the trailing release is the part that
+  //     matters.
+  //
+  {
+    UINTN  Pulse;
+
+    MmioAnd32 (M2582_QUSB2PHY_BCR, (UINT32)~BIT0);
+    for (Pulse = 0; Pulse < 2U; Pulse++) {
+      MmioOr32 (M2582_USB_PHY_GCC, BIT0);
+      MmioOr32 (M2582_USB_PHY_GCC + 0x04U, BIT0);
+      MmioOr32 (M2582_USB_PHY_GCC + 0x08U, BIT0);
+      MicroSecondDelay (150);
+      MmioAnd32 (M2582_USB_PHY_GCC, (UINT32)~BIT0);
+      MmioAnd32 (M2582_USB_PHY_GCC + 0x04U, (UINT32)~BIT0);
+      MmioAnd32 (M2582_USB_PHY_GCC + 0x08U, (UINT32)~BIT0);
+      MicroSecondDelay (150);
+    }
+  }
+
+  //
+  // 4. QMP USB3/DP PHY. Needed only for the PIPE clock that drives the DWC3; SuperSpeed
+  //    never trains on this board.
+  //
+  QmpStatus = InitM2582QmpUsb3Phy (0x02U);
+  DEBUG ((DEBUG_ERROR, "M2582Usb: qmp pcs_status=%08x pipe=%08x\n",
+    QmpStatus, MmioRead32 (M2582_USB_GCC + 0x6CU)));
+
+  //
+  // 5. eUSB2 PHY: replay the vendor sequence, which leaves the register file in the
   //    state a working factory device shows (08=01010101 0c=20202020 54=4b4b4b4b
   //    5c=c8c8c8c8), then clear the one decisive bit.
   //
@@ -651,32 +705,11 @@ M2582UsbBringupDxeEntry (
   //    does not describe what it does on this part.
   //
   MmioAnd32 (M2582_EUSB2_BASE + 0x50U, (UINT32)~BIT1);
-  DEBUG ((DEBUG_INFO, "M2582Usb: eusb2 08=%08x 0c=%08x 54=%08x 5c=%08x\n",
+  DEBUG ((DEBUG_ERROR, "M2582Usb: eusb2 08=%08x 0c=%08x 54=%08x 5c=%08x\n",
     MmioRead32 (M2582_EUSB2_BASE + 0x08U),
     MmioRead32 (M2582_EUSB2_BASE + 0x0CU),
     MmioRead32 (M2582_EUSB2_BASE + 0x54U),
     MmioRead32 (M2582_EUSB2_BASE + 0x5CU)));
-
-  //
-  // 4. QMP USB3/DP PHY. Needed only for the PIPE clock that drives the DWC3; SuperSpeed
-  //    never trains on this board.
-  //
-  QmpStatus = InitM2582QmpUsb3Phy (0x02U);
-  DEBUG ((DEBUG_INFO, "M2582Usb: qmp pcs_status=%08x pipe=%08x\n",
-    QmpStatus, MmioRead32 (M2582_USB_GCC + 0x6CU)));
-
-  //
-  // 5. GCC: pipe clock mux onto the wrapper source (dwc3-msm-core.c forces 0x39070 = 0),
-  //    aux / com_aux / pipe branches on, TCSR reference gates open.
-  //
-  MmioAnd32 (M2582_USB_PIPE_MUX, (UINT32)~0x03U);
-  MmioOr32 (M2582_USB_GCC + 0x64U, BIT0);
-  MmioOr32 (M2582_USB_GCC + 0x68U, BIT0);
-  MmioOr32 (M2582_USB_GCC + 0x6CU, BIT0);
-  if (IsMmioMapped (M2582_TCSR_USB2_CLKREF, 0x14)) {
-    MmioOr32 (M2582_TCSR_USB2_CLKREF, BIT0);
-    MmioOr32 (M2582_TCSR_USB3_CLKREF, BIT0);
-  }
 
   //
   // 6. The asynchronous block reset from dwc3_msm_link_clk_reset(): clocks off, pulse
@@ -687,13 +720,25 @@ M2582UsbBringupDxeEntry (
   M2582UsbLinkClkReset ();
 
   //
+  // 6b. GCTL.CORESOFTRESET, held for 100 ms. Measured: this part needs the long hold --
+  //     the same sequence with a 2 us hold fails five times out of five -- and every
+  //     probe variant that reached enumeration had it. DCTL.CSFTRST is NOT used anywhere
+  //     (it never clears), so this is the only core-level reset besides the block reset
+  //     above.
+  //
+  MmioOr32 (M2582_DWC3_BASE + DWC3_GCTL, BIT11);
+  MicroSecondDelay (100000);
+  MmioAnd32 (M2582_DWC3_BASE + DWC3_GCTL, (UINT32)~BIT11);
+  MicroSecondDelay (1000);
+
+  //
   // 7. QSCRATCH: select the PIPE clock and force VBUS/session valid so the PHY presents
   //    a device. The DWC3 controller is deliberately left alone; XNU initialises it.
   //
   MmioAnd32 (M2582_DWC3_BASE + USB_QSCRATCH_GENERAL_CFG, (UINT32)~(BIT0 | BIT3));
   MmioOr32 (M2582_DWC3_BASE + USB_QSCRATCH_HS_PHY_CTRL, BIT20 | BIT28);
 
-  DEBUG ((DEBUG_INFO, "M2582Usb: cold start done utmi=%08x pipe=%08x gen=%08x\n",
+  DEBUG ((DEBUG_ERROR, "M2582Usb: cold start done utmi=%08x pipe=%08x gen=%08x\n",
     MmioRead32 (M2582_USB_UTMI_CBCR), MmioRead32 (M2582_USB_GCC + 0x6CU),
     MmioRead32 (M2582_DWC3_BASE + USB_QSCRATCH_GENERAL_CFG)));
 

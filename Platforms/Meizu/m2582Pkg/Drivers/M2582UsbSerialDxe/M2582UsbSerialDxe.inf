@@ -1,0 +1,48 @@
+## @file
+#  M2582 / SM8735 USB CDC-ACM serial console.
+#
+#  Runs the same DWC3 device-mode core as the XNU driver, so the USB path can be brought
+#  up and debugged with a two-minute firmware flash instead of a CI kernel build.
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x0001001B
+  BASE_NAME                      = M2582UsbSerialDxe
+  FILE_GUID                      = 5B2D8E14-9C71-4A3F-8D62-1E4F7A9B0C58
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = M2582UsbSerialDxeEntry
+
+[Sources]
+  M2582UsbSerialDxe.c
+  M2582UsbBringup.c
+  M2582UsbBringup.h
+  Dwc3.c
+  Dwc3.h
+  Dwc3Regs.h
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  IoLib
+  MemoryAllocationLib
+  PrintLib
+  TimerLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+  DxeServicesTableLib
+
+[BuildOptions]
+  # Measured on this part: DCTL.CSFTRST never clears, and DSTS.DEVCTRLHLT is not asserted,
+  # so dwc3_init()'s device reset path has to be skipped. See Dwc3.c.
+  *_CLANGPDB_AARCH64_CC_FLAGS = -D DWC3_SKIP_CSFTRST
+
+[Depex]
+  TRUE
