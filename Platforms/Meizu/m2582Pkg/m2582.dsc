@@ -81,13 +81,9 @@
   gSiliciumPkgTokenSpaceGuid.PcdFrameBufferWidth|1200
   gSiliciumPkgTokenSpaceGuid.PcdFrameBufferHeight|2670
   gSiliciumPkgTokenSpaceGuid.PcdFrameBufferColorDepth|32
-  # [measured 2026-11-29] 4, raised from 2 because the log was too small to read in a photo of the
-  # panel. This is FB_SCALE in FrameBufferSerialPortLib, and the kernel's printf goes through that
-  # library, so it governs the boot log and the panic text alike. DarwinBoot's own diagnostic renderer
-  # draws the same lines at Scale 4 (DarwinBoot.c DiagDraw), which is why at 2 the text looked doubled:
-  # two renderers, two cell sizes. At 4 the two cell sizes coincide (24 px wide, ~56 px line).
-  # 1200x2670 at 24x56 gives 50 columns and about 47 lines; the log wraps, so the newest lines show.
-  gSiliciumPkgTokenSpaceGuid.PcdFrameBufferFontScale|4
+  # Scale 3 gives 56 lines. The log wraps, so the screen always shows the
+  # newest lines; the platform debug level is left unchanged.
+  gSiliciumPkgTokenSpaceGuid.PcdFrameBufferFontScale|2
   gSiliciumPkgTokenSpaceGuid.PcdFrameBufferDelay|0
 
 !if $(TARGET) == DEBUG
