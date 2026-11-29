@@ -133,6 +133,37 @@ STATIC CONST struct dwc3_platform  mUsbPlatform = {
 };
 
 /**
+  Print one diagnostic line on the graphical text console.
+
+  These diagnostics are about the USB console, so USB cannot be the channel that reports
+  them: with no device attached there is nothing to read on the host. gST->ConOut is the
+  firmware's own text console, which the platform paints on the framebuffer, so the line
+  stays readable on the phone screen after the fact.
+**/
+STATIC
+VOID
+UsbScreen (
+  IN CONST CHAR16  *Tag,
+  IN UINT32        A,
+  IN UINT32        B,
+  IN UINT32        C,
+  IN UINT32        D
+  )
+{
+  CHAR16  Line[160];
+
+  if ((gST == NULL) || (gST->ConOut == NULL)) {
+    return;
+  }
+
+  UnicodeSPrint (Line, sizeof (Line), L"M2582Usb %s: %08x %08x %08x %08x\r\n", Tag, A, B, C, D);
+  gST->ConOut->OutputString (gST->ConOut, Line);
+}
+
+// DSTS.CONNECT: the controller sees the host's terminations. Bit 0 of DSTS.
+#define M2582_DSTS_CONNECT  (1U << 0)
+
+/**
   Poll the controller and echo anything the host sends, so a terminal on the host both
   proves that bulk transfers work and gives a way to type at the firmware.
 **/
@@ -172,6 +203,7 @@ UsbPump (
   mUsbTicks++;
   if (Snap.dtr != 0 && !mUsbWasDtr) {
     (VOID)dwc3_queue (mUsbDev, Banner, sizeof (Banner) - 1);
+    UsbScreen (L"host-open", Snap.dsts, Snap.dctl, Snap.configured, 0);
   }
 
   mUsbWasDtr = Snap.dtr != 0;
@@ -241,17 +273,22 @@ M2582UsbSerialDxeEntry (
 {
   EFI_STATUS                Status;
   EFI_EVENT                 ExitEvent;
-  EFI_PHYSICAL_ADDRESS      DmaAddress;
   struct dwc3_identity      Identity;
   VOID                      *Context;
   VOID                      *Dma;
   UINTN                     ContextBytes;
+  UINTN                     Attempt;
 
   Status = M2582UsbColdStart ();
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "M2582Usb: cold start failed %r\n", Status));
     return Status;
   }
+
+  UsbScreen (L"coldstart", (UINT32)Status,
+    MmioRead32 (M2582_DWC3_BASE + 0xC120U),
+    MmioRead32 (M2582_DWC3_BASE + DWC3_GUSB2PHYCFG (0)),
+    MmioRead32 (M2582_DWC3_BASE + DWC3_GUSB3PIPECTL (0)));
 
   ContextBytes = dwc3_context_bytes ();
   Context      = AllocateZeroPool (ContextBytes);
@@ -285,22 +322,22 @@ M2582UsbSerialDxeEntry (
     return Status;
   }
 
-  // Boot-services pages can be reused after exit. Keep the arena reserved
-  // even if a transfer cannot be stopped or the controller fails to halt.
-  Status = gBS->AllocatePages (
-                  AllocateAnyPages,
-                  EfiReservedMemoryType,
-                  EFI_SIZE_TO_PAGES (DWC3_DMA_BYTES),
-                  &DmaAddress
-                  );
-  if (EFI_ERROR (Status)) {
+  //
+  // This arena must stay in ordinary boot-services memory. [measured 2026-11-29 22:34, 22:44]
+  // Allocating it with AllocateAnyPages/EfiReservedMemoryType stops the controller from
+  // answering at all: the host never logs the D+ pull-up, while the older volume that used the
+  // plain AllocatePages arena below 4 GiB enumerates within seconds on the same board, cable
+  // and port, twice in a row. The DMA stop at ExitBootServices already quiesces the rings, so
+  // nothing pointed at this arena is live by the time boot services pages can be reused.
+  //
+  Dma = AllocatePages (EFI_SIZE_TO_PAGES (DWC3_DMA_BYTES));
+  if (Dma == NULL) {
     gBS->CloseEvent (mUsbPollEvent);
     gBS->CloseEvent (ExitEvent);
     FreePool (Context);
-    return Status;
+    return EFI_OUT_OF_RESOURCES;
   }
 
-  Dma = (VOID *)(UINTN)DmaAddress;
   ZeroMem (Dma, DWC3_DMA_BYTES);
 
   Identity.vid          = 0x1209;
@@ -336,7 +373,12 @@ M2582UsbSerialDxeEntry (
     return EFI_DEVICE_ERROR;
   }
 
-  Status = (EFI_STATUS)dwc3_start ((struct dwc3 *)Context);
+  //
+  // Publish the instance before the controller is started, so the poll path sees it from the
+  // first event the start sequence can raise.
+  //
+  mUsbDev = (struct dwc3 *)Context;
+  Status  = (EFI_STATUS)dwc3_start (mUsbDev);
   if (Status != 0) {
     DEBUG ((DEBUG_ERROR, "M2582Usb: dwc3_start -> %d\n", (INT32)Status));
     gBS->CloseEvent (mUsbPollEvent);
@@ -345,7 +387,11 @@ M2582UsbSerialDxeEntry (
     return EFI_DEVICE_ERROR;
   }
 
-  mUsbDev = (struct dwc3 *)Context;
+  UsbScreen (L"start", (UINT32)Status,
+    MmioRead32 (M2582_DWC3_BASE + DWC3_DCTL),
+    MmioRead32 (M2582_DWC3_BASE + DWC3_DSTS),
+    MmioRead32 (M2582_DWC3_BASE + DWC3_DCFG));
+
   UsbPump ();
 
   //
@@ -353,9 +399,50 @@ M2582UsbSerialDxeEntry (
   // device descriptor immediately after RunStop goes high, so the first second has to be
   // polled without relying on timer events (they only run once TPL drops back to CALLBACK).
   //
-  {
-    UINTN            Round;
+  // A single attempt is not enough on real hardware: the ABL handoff can leave the QMP combo
+  // PHY and the RPMh rail votes in a state where the first bring-up does not reach the point
+  // where the host sees the D+ pull-up. Measured 2026-11-29: the identical volume enumerated
+  // at 16:50 and then never attached again, with the same cable and port. So retry the whole
+  // PHY + controller bring-up while DSTS.CONNECT stays low and report every step on screen.
+  //
+  for (Attempt = 0; Attempt < 3U; Attempt++) {
+    UINTN                 Round;
     struct dwc3_snapshot  Snap;
+
+    if (Attempt != 0U) {
+      (VOID)dwc3_stop (mUsbDev);
+      Status = M2582UsbColdStart ();
+      UsbScreen (L"coldstart-retry", (UINT32)Status,
+        MmioRead32 (M2582_DWC3_BASE + DWC3_GCTL),
+        MmioRead32 (M2582_DWC3_BASE + DWC3_GUSB2PHYCFG (0)),
+        0);
+      if (EFI_ERROR (Status)) {
+        continue;
+      }
+
+      Status = (EFI_STATUS)dwc3_init (
+                              Context,
+                              ContextBytes,
+                              &mUsbPlatform,
+                              &Identity,
+                              Dma,
+                              (UINT64)(UINTN)Dma,
+                              DWC3_DMA_BYTES
+                              );
+      UsbScreen (L"init-retry", (UINT32)Status,
+        MmioRead32 (M2582_DWC3_BASE + DWC3_DSTS), 0, 0);
+      if (Status != 0) {
+        continue;
+      }
+
+      Status = (EFI_STATUS)dwc3_start (mUsbDev);
+      UsbScreen (L"start-retry", (UINT32)Status,
+        MmioRead32 (M2582_DWC3_BASE + DWC3_DCTL),
+        MmioRead32 (M2582_DWC3_BASE + DWC3_DSTS), 0);
+      if (Status != 0) {
+        continue;
+      }
+    }
 
     for (Round = 0; Round < 1000U; Round++) {
       UsbPump ();
@@ -363,6 +450,7 @@ M2582UsbSerialDxeEntry (
     }
 
     dwc3_snapshot (mUsbDev, &Snap);
+    UsbScreen (L"link", Snap.dsts, Snap.dctl, Snap.configured, (UINT32)Attempt);
     DEBUG ((DEBUG_ERROR,
       "M2582Usb: 1s self-test events=%u cmds=%u last=%08x dsts=%08x dctl=%08x "
       "cfg=%u evtcnt=%u gevnt=%08x\\n",
@@ -370,22 +458,26 @@ M2582UsbSerialDxeEntry (
       Snap.configured, Snap.event_count,
       MmioRead32 (M2582_DWC3_BASE + 0xC40CU)));
 
-    // SMMU view: is stream 0x40 routed to CB3, and is CB3 enabled at all?
-    {
-      UINT32  Idr1   = MmioRead32 (0x15000000ULL + 0x24U);
-      UINT32  Pages  = 2U << ((Idr1 >> 28) & 7U);
-      UINT64  Cb     = 0x15000000ULL + ((UINT64)Pages + 3ULL) * 0x1000ULL;
-
-      DEBUG ((DEBUG_ERROR,
-        "M2582Usb: smmu idr0=%08x idr1=%08x smr3=%08x s2cr3=%08x cbar3=%08x sctlr=%08x ttbr0=%016lx\\n",
-        MmioRead32 (0x15000000ULL),
-        Idr1,
-        MmioRead32 (0x15000000ULL + 0x800U + 12U),
-        MmioRead32 (0x15000000ULL + 0xC00U + 12U),
-        MmioRead32 (0x15000000ULL + 0x1000U + 12U),
-        MmioRead32 (Cb + 0x00U),
-        (UINT64)MmioRead64 (Cb + 0x20U)));
+    if ((Snap.dsts & M2582_DSTS_CONNECT) != 0U) {
+      break;
     }
+  }
+
+  // SMMU view: is stream 0x40 routed to CB3, and is CB3 enabled at all?
+  {
+    UINT32  Idr1   = MmioRead32 (0x15000000ULL + 0x24U);
+    UINT32  Pages  = 2U << ((Idr1 >> 28) & 7U);
+    UINT64  Cb     = 0x15000000ULL + ((UINT64)Pages + 3ULL) * 0x1000ULL;
+
+    DEBUG ((DEBUG_ERROR,
+      "M2582Usb: smmu idr0=%08x idr1=%08x smr3=%08x s2cr3=%08x cbar3=%08x sctlr=%08x ttbr0=%016lx\\n",
+      MmioRead32 (0x15000000ULL),
+      Idr1,
+      MmioRead32 (0x15000000ULL + 0x800U + 12U),
+      MmioRead32 (0x15000000ULL + 0xC00U + 12U),
+      MmioRead32 (0x15000000ULL + 0x1000U + 12U),
+      MmioRead32 (Cb + 0x00U),
+      (UINT64)MmioRead64 (Cb + 0x20U)));
   }
 
   // Keep the console alive for as long as the firmware runs.
