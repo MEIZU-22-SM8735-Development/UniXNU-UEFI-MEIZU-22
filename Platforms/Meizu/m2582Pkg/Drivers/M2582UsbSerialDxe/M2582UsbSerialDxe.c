@@ -16,6 +16,7 @@
 **/
 
 #include <Uefi.h>
+#include <Guid/EventGroup.h>
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/DebugLib.h>
@@ -26,6 +27,7 @@
 #include <Library/UefiBootServicesTableLib.h>
 
 #include "Dwc3.h"
+#include "Dwc3Regs.h"
 #include "M2582UsbBringup.h"
 
 // tuna-usb.dtsi: "core_base" of ssusb@a600000.
@@ -194,6 +196,42 @@ UsbPollTimer (
   UsbPump ();
 }
 
+STATIC
+VOID
+EFIAPI
+UsbExitBootServices (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  struct dwc3  *Dev;
+  INT32        Result;
+  UINT32       Pending;
+
+  Dev     = mUsbDev;
+  mUsbDev = NULL;
+  if (Dev == NULL) {
+    return;
+  }
+
+  // Leave the clocks, PHY and VBUS live. XNU requires a halted controller
+  // before reprogramming the inherited DMA context bank.
+  Result = dwc3_stop (Dev);
+  if (Result != 0) {
+    DEBUG ((DEBUG_ERROR, "M2582Usb: DMA stop at ExitBootServices failed: %d\n", Result));
+    return;
+  }
+
+  // dwc3_init clears all rings, then enables only ring 0. The inherited DMA
+  // checks in XNU require zero ring size and zero pending events.
+  MmioWrite32 (M2582_DWC3_BASE + DWC3_GEVNTSIZ (0), BIT31);
+  Pending = MmioRead32 (M2582_DWC3_BASE + DWC3_GEVNTCOUNT (0)) & DWC3_GEVNTCOUNT_MASK;
+  MmioWrite32 (M2582_DWC3_BASE + DWC3_GEVNTCOUNT (0), Pending);
+  MmioWrite32 (M2582_DWC3_BASE + DWC3_GEVNTADRLO (0), 0);
+  MmioWrite32 (M2582_DWC3_BASE + DWC3_GEVNTADRHI (0), 0);
+  UsbBarrier (NULL);
+}
+
 EFI_STATUS
 EFIAPI
 M2582UsbSerialDxeEntry (
@@ -202,6 +240,8 @@ M2582UsbSerialDxeEntry (
   )
 {
   EFI_STATUS                Status;
+  EFI_EVENT                 ExitEvent;
+  EFI_PHYSICAL_ADDRESS      DmaAddress;
   struct dwc3_identity      Identity;
   VOID                      *Context;
   VOID                      *Dma;
@@ -215,11 +255,52 @@ M2582UsbSerialDxeEntry (
 
   ContextBytes = dwc3_context_bytes ();
   Context      = AllocateZeroPool (ContextBytes);
-  Dma          = AllocatePages (EFI_SIZE_TO_PAGES (DWC3_DMA_BYTES));
-  if ((Context == NULL) || (Dma == NULL)) {
+  if (Context == NULL) {
     return EFI_OUT_OF_RESOURCES;
   }
 
+  Status = gBS->CreateEventEx (
+                  EVT_NOTIFY_SIGNAL,
+                  TPL_CALLBACK,
+                  UsbExitBootServices,
+                  NULL,
+                  &gEfiEventExitBootServicesGuid,
+                  &ExitEvent
+                  );
+  if (EFI_ERROR (Status)) {
+    FreePool (Context);
+    return Status;
+  }
+
+  Status = gBS->CreateEvent (
+                  EVT_TIMER | EVT_NOTIFY_SIGNAL,
+                  TPL_CALLBACK,
+                  UsbPollTimer,
+                  NULL,
+                  &mUsbPollEvent
+                  );
+  if (EFI_ERROR (Status)) {
+    gBS->CloseEvent (ExitEvent);
+    FreePool (Context);
+    return Status;
+  }
+
+  // Boot-services pages can be reused after exit. Keep the arena reserved
+  // even if a transfer cannot be stopped or the controller fails to halt.
+  Status = gBS->AllocatePages (
+                  AllocateAnyPages,
+                  EfiReservedMemoryType,
+                  EFI_SIZE_TO_PAGES (DWC3_DMA_BYTES),
+                  &DmaAddress
+                  );
+  if (EFI_ERROR (Status)) {
+    gBS->CloseEvent (mUsbPollEvent);
+    gBS->CloseEvent (ExitEvent);
+    FreePool (Context);
+    return Status;
+  }
+
+  Dma = (VOID *)(UINTN)DmaAddress;
   ZeroMem (Dma, DWC3_DMA_BYTES);
 
   Identity.vid          = 0x1209;
@@ -249,17 +330,22 @@ M2582UsbSerialDxeEntry (
                           );
   if (Status != 0) {
     DEBUG ((DEBUG_ERROR, "M2582Usb: dwc3_init -> %d\n", (INT32)Status));
+    gBS->CloseEvent (mUsbPollEvent);
+    gBS->CloseEvent (ExitEvent);
+    FreePool (Context);
+    return EFI_DEVICE_ERROR;
+  }
+
+  Status = (EFI_STATUS)dwc3_start ((struct dwc3 *)Context);
+  if (Status != 0) {
+    DEBUG ((DEBUG_ERROR, "M2582Usb: dwc3_start -> %d\n", (INT32)Status));
+    gBS->CloseEvent (mUsbPollEvent);
+    gBS->CloseEvent (ExitEvent);
+    FreePool (Context);
     return EFI_DEVICE_ERROR;
   }
 
   mUsbDev = (struct dwc3 *)Context;
-  Status  = (EFI_STATUS)dwc3_start (mUsbDev);
-  if (Status != 0) {
-    DEBUG ((DEBUG_ERROR, "M2582Usb: dwc3_start -> %d\n", (INT32)Status));
-    mUsbDev = NULL;
-    return EFI_DEVICE_ERROR;
-  }
-
   UsbPump ();
 
   //
@@ -303,20 +389,12 @@ M2582UsbSerialDxeEntry (
   }
 
   // Keep the console alive for as long as the firmware runs.
-  Status = gBS->CreateEvent (
-                  EVT_TIMER | EVT_NOTIFY_SIGNAL,
-                  TPL_CALLBACK,
-                  UsbPollTimer,
-                  NULL,
-                  &mUsbPollEvent
-                  );
-  if (EFI_ERROR (Status)) {
-    return Status;
-  }
-
   Status = gBS->SetTimer (mUsbPollEvent, TimerPeriodic, 10000);  // 1 ms in 100 ns units
   if (EFI_ERROR (Status)) {
-    return Status;
+    // Keep the exit notification registered even when polling cannot start.
+    gBS->CloseEvent (mUsbPollEvent);
+    DEBUG ((DEBUG_ERROR, "M2582Usb: CDC-ACM polling failed: %r\n", Status));
+    return EFI_SUCCESS;
   }
 
   DEBUG ((DEBUG_INFO, "M2582Usb: CDC-ACM up, polling every 1 ms\n"));
