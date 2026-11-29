@@ -1,0 +1,36 @@
+## @file
+#  M2582 / SM8735 USB cold start for the UniXNU handoff.
+#
+#  Makes the eUSB2 and QMP PHYs and the USB clocks live and leaves the DWC3 controller
+#  to XNU. See M2582UsbBringupDxe.c for the measured evidence behind each step.
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x0001001B
+  BASE_NAME                      = M2582UsbBringupDxe
+  FILE_GUID                      = 7C4E1B92-3A6D-4F58-9E21-8B4D6A0C3E77
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = M2582UsbBringupDxeEntry
+
+[Sources]
+  M2582UsbBringupDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  DxeServicesTableLib
+  IoLib
+  TimerLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+
+[Depex]
+  TRUE

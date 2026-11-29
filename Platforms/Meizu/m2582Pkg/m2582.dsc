@@ -166,6 +166,12 @@
       DebugLib|AdvLoggerPkg/Library/BaseDebugLibAdvancedLogger/BaseDebugLibAdvancedLogger.inf
 !endif
   }
+  m2582Pkg/Drivers/M2582UsbBringupDxe/M2582UsbBringupDxe.inf {
+!if $(TARGET) == DEBUG
+    <LibraryClasses>
+      DebugLib|AdvLoggerPkg/Library/BaseDebugLibAdvancedLogger/BaseDebugLibAdvancedLogger.inf
+!endif
+  }
   DarwinBootPkg/Driver/DarwinBoot.inf {
     <BuildOptions>
       *_CLANGPDB_AARCH64_CC_FLAGS = -D M2582_DARWIN_TEXT_CONSOLE
