@@ -677,17 +677,36 @@ void dwc3_snapshot(struct dwc3 *d, struct dwc3_snapshot *s)
 }
 int dwc3_stop(struct dwc3 *d)
 {
-    unsigned ep;
+    unsigned ep, i;
     if (!d || !d->initialized) return -1;
     d->dtr = d->configured = 0;
     rx_reset(d);
+    /* Ending a transfer can legitimately be refused on this part (measured: ENDTRANSFER on an
+     * inherited endpoint returns command status 1). Treating that as fatal used to abort the
+     * stop before RUN_STOP was cleared, i.e. exactly the state the kernel refuses to inherit.
+     * Force the command through and keep going: an endpoint with nothing armed may refuse. */
     for (ep = 0; ep < EP_COUNT; ep++) {
-        if (ep < 2 && d->control_state != CTRL_IN_ACTIVE && d->control_state != CTRL_OUT_ACTIVE)
-            continue;
-        if (end_transfer(d, ep)) return -4;
+        int armed = d->active[ep] != 0;
+        if (ep < 2) {
+            armed = armed || d->control_state == CTRL_IN_ACTIVE ||
+                    d->control_state == CTRL_OUT_ACTIVE;
+        }
+        if (!armed) continue;
+        if (end_transfer(d, ep)) {
+            (void)ep_command(d, ep, DWC3_DEPCMD_ENDTRANSFER | DWC3_DEPCMD_HIPRI_FORCERM, 0, 0, 0);
+            trace(d, DWC3_TRACE_UNSUPPORTED, (uint32_t)ep, 0x454e44u);
+        }
     }
+    for (ep = 0; ep < EP_COUNT; ep++) d->active[ep] = 0;
     wr(d, DWC3_DEVTEN, 0); wr(d, DWC3_DALEPENA, 0);
     wr(d, DWC3_DCTL, rd(d, DWC3_DCTL) & ~DWC3_DCTL_RUN_STOP);
-    if (wait_mask(d, DWC3_DSTS, DWC3_DSTS_DEVCTRLHLT, DWC3_DSTS_DEVCTRLHLT)) return -3;
-    d->running = 0; return 0;
+    /* DEVCTRLHLT is a hardware handshake, not a register write: give it 300 ms (Linux uses
+     * 500 ms) instead of the 10 ms of a generic command poll. The kernel validates this bit
+     * before it takes the controller over, so a short wait is a silent handoff failure. */
+    for (i = 0; i < 300u; i++) {
+        if (rd(d, DWC3_DSTS) & DWC3_DSTS_DEVCTRLHLT) { d->running = 0; return 0; }
+        d->io.delay_us(d->io.cookie, 1000);
+    }
+    trace(d, DWC3_TRACE_TIMEOUT, DWC3_DSTS, rd(d, DWC3_DSTS));
+    return -3;
 }

@@ -30,6 +30,11 @@
 #include "Dwc3Regs.h"
 #include "M2582UsbBringup.h"
 
+// DWC3 keeps a small, IMPLEMENTATION-defined number of event buffers; the firmware arms ring 0
+// only, and clearing a slot that was never configured is not allowed, so the loop probes.
+#define M2582_DWC3_EVENT_SLOTS 8u
+#define DWC3_GEVNTSIZ_SIZE_MASK 0xffffu
+
 // tuna-usb.dtsi: "core_base" of ssusb@a600000.
 #define M2582_DWC3_BASE  0x0A600000ULL
 
@@ -239,6 +244,7 @@ UsbExitBootServices (
   struct dwc3  *Dev;
   INT32        Result;
   UINT32       Pending;
+  UINT32       Slot;
 
   Dev     = mUsbDev;
   mUsbDev = NULL;
@@ -246,21 +252,44 @@ UsbExitBootServices (
     return;
   }
 
-  // Leave the clocks, PHY and VBUS live. XNU requires a halted controller
-  // before reprogramming the inherited DMA context bank.
+  // Detach the event rings and the endpoints *before* stopping the device. XNU refuses the
+  // inherited controller unless it is idle in a very specific sense (inherited_dma_idle() in
+  // the kernel module: DALEPENA==0, every ring's size field zero, GEVNTCOUNT drained), and it
+  // checks that before re-initialising anything. This block used to run only when dwc3_stop()
+  // succeeded, so a single refused ENDTRANSFER left the rings pointing into boot-services
+  // memory and the kernel console came up permanently REFUSED with no way to report why.
+  for (Slot = 0; Slot < M2582_DWC3_EVENT_SLOTS; Slot++) {
+    // Slot 0 is the only ring this driver arms, but the kernel validates every ring it can
+    // see, so a ring someone else configured is cleared too; an all-zero size field means the
+    // slot was never set up and is left alone.
+    if (Slot != 0 &&
+        (MmioRead32 (M2582_DWC3_BASE + DWC3_GEVNTSIZ (Slot)) & DWC3_GEVNTSIZ_SIZE_MASK) == 0) {
+      continue;
+    }
+    MmioWrite32 (M2582_DWC3_BASE + DWC3_GEVNTSIZ (Slot), BIT31);
+    Pending = MmioRead32 (M2582_DWC3_BASE + DWC3_GEVNTCOUNT (Slot)) & DWC3_GEVNTCOUNT_MASK;
+    MmioWrite32 (M2582_DWC3_BASE + DWC3_GEVNTCOUNT (Slot), Pending);
+    MmioWrite32 (M2582_DWC3_BASE + DWC3_GEVNTADRLO (Slot), 0);
+    MmioWrite32 (M2582_DWC3_BASE + DWC3_GEVNTADRHI (Slot), 0);
+  }
+  MmioWrite32 (M2582_DWC3_BASE + DWC3_DALEPENA, 0);
+  MmioWrite32 (M2582_DWC3_BASE + DWC3_DCTL,
+    MmioRead32 (M2582_DWC3_BASE + DWC3_DCTL) & (UINT32)~BIT31);
+  UsbBarrier (NULL);
+
+  // Leave the clocks, PHY and VBUS live. XNU wants the device side halted before it
+  // reprograms the inherited DMA context bank; a failure is reported but no longer aborts the
+  // handoff, because the rings above are already detached.
   Result = dwc3_stop (Dev);
   if (Result != 0) {
     DEBUG ((DEBUG_ERROR, "M2582Usb: DMA stop at ExitBootServices failed: %d\n", Result));
-    return;
   }
 
-  // dwc3_init clears all rings, then enables only ring 0. The inherited DMA
-  // checks in XNU require zero ring size and zero pending events.
-  MmioWrite32 (M2582_DWC3_BASE + DWC3_GEVNTSIZ (0), BIT31);
-  Pending = MmioRead32 (M2582_DWC3_BASE + DWC3_GEVNTCOUNT (0)) & DWC3_GEVNTCOUNT_MASK;
-  MmioWrite32 (M2582_DWC3_BASE + DWC3_GEVNTCOUNT (0), Pending);
-  MmioWrite32 (M2582_DWC3_BASE + DWC3_GEVNTADRLO (0), 0);
-  MmioWrite32 (M2582_DWC3_BASE + DWC3_GEVNTADRHI (0), 0);
+  // dwc3_stop() ends endpoints and may leave them re-enabled; close them again so the state
+  // the kernel validates is the state it is given.
+  MmioWrite32 (M2582_DWC3_BASE + DWC3_DALEPENA, 0);
+  MmioWrite32 (M2582_DWC3_BASE + DWC3_DCTL,
+    MmioRead32 (M2582_DWC3_BASE + DWC3_DCTL) & (UINT32)~BIT31);
   UsbBarrier (NULL);
 }
 
