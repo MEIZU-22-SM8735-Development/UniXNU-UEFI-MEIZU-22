@@ -1,5 +1,5 @@
 ## @file
-#  Publishes a manual, read-only UFS hardware snapshot under UniXNU's Tools menu.
+#  Publishes UFS and USB handoff diagnostics under UniXNU's Tools menu.
 #
 #  SPDX-License-Identifier: BSD-2-Clause-Patent
 ##
@@ -29,6 +29,7 @@
   IoLib
   MemoryAllocationLib
   PrintLib
+  TimerLib
   UefiBootServicesTableLib
   UefiDriverEntryPoint
 
