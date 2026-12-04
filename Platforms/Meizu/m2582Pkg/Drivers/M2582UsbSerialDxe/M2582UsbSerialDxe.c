@@ -304,6 +304,7 @@ M2582UsbSerialDxeEntry (
   EFI_EVENT                 ExitEvent;
   struct dwc3_identity      Identity;
   VOID                      *Context;
+  EFI_PHYSICAL_ADDRESS      DmaAddr;
   VOID                      *Dma;
   UINTN                     ContextBytes;
   UINTN                     Attempt;
@@ -352,20 +353,29 @@ M2582UsbSerialDxeEntry (
   }
 
   //
-  // This arena must stay in ordinary boot-services memory. [measured 2026-11-29 22:34, 22:44]
+  // This arena must stay in ordinary boot-services memory below 4 GiB. [measured 2026-11-29 22:34, 22:44]
   // Allocating it with AllocateAnyPages/EfiReservedMemoryType stops the controller from
   // answering at all: the host never logs the D+ pull-up, while the older volume that used the
   // plain AllocatePages arena below 4 GiB enumerates within seconds on the same board, cable
-  // and port, twice in a row. The DMA stop at ExitBootServices already quiesces the rings, so
-  // nothing pointed at this arena is live by the time boot services pages can be reused.
+  // and port, twice in a row. Now that MemoryMapLib exposes >4 GiB DRAM, pin AllocateMaxAddress
+  // <= 0xFFFFFFFF so the arena stays below 4 GiB. The DMA stop at ExitBootServices already
+  // quiesces the rings, so nothing pointed at this arena is live by the time boot services pages
+  // can be reused.
   //
-  Dma = AllocatePages (EFI_SIZE_TO_PAGES (DWC3_DMA_BYTES));
-  if (Dma == NULL) {
+  DmaAddr = 0xFFFFFFFFULL;
+  Status  = gBS->AllocatePages (
+                   AllocateMaxAddress,
+                   EfiBootServicesData,
+                   EFI_SIZE_TO_PAGES (DWC3_DMA_BYTES),
+                   &DmaAddr
+                   );
+  if (EFI_ERROR (Status)) {
     gBS->CloseEvent (mUsbPollEvent);
     gBS->CloseEvent (ExitEvent);
     FreePool (Context);
-    return EFI_OUT_OF_RESOURCES;
+    return Status;
   }
+  Dma = (VOID *)(UINTN)DmaAddr;
 
   ZeroMem (Dma, DWC3_DMA_BYTES);
 
